@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linzechengzach/agent-framework/adaptive"
 	"github.com/linzechengzach/agent-framework/communication"
 	"github.com/linzechengzach/agent-framework/config"
 	"github.com/linzechengzach/agent-framework/identity"
+	"github.com/linzechengzach/agent-framework/learning"
 	"github.com/linzechengzach/agent-framework/memory"
 	"github.com/linzechengzach/agent-framework/model"
 	"github.com/linzechengzach/agent-framework/prompt"
@@ -33,10 +35,16 @@ type Agent struct {
 	Tasks     *task.Engine
 	// Worker optionally handles background turns with separate grants and model.
 	Worker *Agent
+	// Adaptive is optional. Configure once before starting concurrent turns.
+	Adaptive *adaptive.Loop
 }
 
 type pathKey struct{}
 type turn struct {
+	plan                 adaptive.Plan
+	record               learning.Record
+	feedbackErr          error
+	ceiling, used        []string
 	a                    *Agent
 	scope                identity.Scope
 	goal                 string
@@ -65,14 +73,15 @@ func (a *Agent) newTurn(ctx context.Context, conversation, goal string) (*turn, 
 }
 
 func (a *Agent) Chat(ctx context.Context, conversation, input string) (string, error) {
+	r, err := a.Run(ctx, conversation, input)
+	return r.Reply, err
+}
+
+func (a *Agent) front(ctx context.Context, conversation, input string) (*turn, error) {
 	if strings.HasPrefix(conversation, "task:") || strings.HasPrefix(conversation, "peer:") {
-		return "", errors.New("reserved conversation prefix")
+		return nil, errors.New("reserved conversation prefix")
 	}
-	t, err := a.newTurn(ctx, conversation, input)
-	if err != nil {
-		return "", err
-	}
-	return t.sync(ctx)
+	return a.newTurn(ctx, conversation, input)
 }
 
 // Receive is registered with a router under this agent's owner and ID.
@@ -136,10 +145,18 @@ func (t *turn) init(ctx context.Context) error {
 			return err
 		}
 	}
+	instruction, err := t.prepare(ctx, history, note)
+	if err != nil {
+		return err
+	}
+	if instruction != "" {
+		system = strings.TrimSpace(system + "\n" + instruction)
+	}
 	if system != "" {
 		t.messages = append(t.messages, model.Text("system", system))
 	}
 	t.messages = append(t.messages, history...)
+	t.hint()
 	t.messages = append(t.messages, model.Text("user", t.goal))
 	return nil
 }
@@ -197,6 +214,7 @@ func (t *turn) step(ctx context.Context, in task.Input) (task.Outcome, error) {
 					return zero, err
 				}
 			}
+			t.assess(ctx, resp.Content)
 			return task.Outcome{Result: resp.Content}, nil
 		}
 		seen := map[string]bool{}
@@ -214,6 +232,9 @@ func (t *turn) step(ctx context.Context, in task.Input) (task.Outcome, error) {
 		for _, c := range resp.Calls {
 			if err = ctx.Err(); err != nil {
 				return zero, err
+			}
+			if t.a.Adaptive != nil {
+				t.used = append(t.used, c.Function.Name)
 			}
 			value, pause, err := t.execute(ctx, c.Function)
 			if err != nil {
@@ -294,7 +315,7 @@ func (t *turn) execute(ctx context.Context, f model.Function) (string, *task.Out
 			return "", nil, err
 		}
 		for _, n := range s.Tools {
-			if !slices.Contains(t.a.Policy.Tools, n) && !slices.Contains(t.a.Policy.SkillTools, n) {
+			if !t.permits(n) || (!slices.Contains(t.a.Policy.Tools, n) && !slices.Contains(t.a.Policy.SkillTools, n)) {
 				return "", nil, fmt.Errorf("skill tool denied: %q", n)
 			}
 		}
@@ -309,8 +330,9 @@ func (t *turn) execute(ctx context.Context, f model.Function) (string, *task.Out
 		if t.isolated {
 			return "", nil, errors.New("nested skill execution disabled")
 		}
-		child := &turn{a: t.a, scope: t.scope, isolated: true, path: t.path, taskID: t.taskID, allowed: s.Tools, messages: []model.Message{model.Text("system", s.Body), model.Text("user", p.Input)}}
+		child := &turn{a: t.a, scope: t.scope, isolated: true, ceiling: t.ceiling, path: t.path, taskID: t.taskID, allowed: s.Tools, messages: []model.Message{model.Text("system", s.Body), model.Text("user", p.Input)}}
 		v, err := child.sync(ctx)
+		t.used = append(t.used, child.used...)
 		return v, nil, err
 	}
 	return "", nil, errors.New("unknown operation")

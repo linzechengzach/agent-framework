@@ -6,7 +6,11 @@
 flowchart TD
     Host[宿主] --> Agent[Agent.Chat / Agent.Start]
     Agent --> Prompt[提示词与会话记忆]
-    Agent --> Loop[模型与工具循环]
+    Prompt --> Decision[可选的状态估计与策略选择]
+    Decision --> Loop[模型与工具循环]
+    Loop --> Review[结果评估与人工反馈]
+    Review --> Stats[按身份和场景保存的策略统计]
+    Stats --> Decision
     Loop --> Registry[授权工具]
     Loop --> Peer[同伴路由]
     Loop --> Skill[隔离技能]
@@ -19,12 +23,14 @@ flowchart TD
 | 包 | 职责 | 扩展方式 |
 | --- | --- | --- |
 | identity、config | 身份和能力清单 | 宿主从可信配置装配 Agent |
-| agent | 消息组装、循环、能力校验和暂停恢复 | 使用 Chat、Start、Receive |
+| agent | 消息组装、循环、能力校验和暂停恢复 | 使用 Chat、Run、Start、Receive |
 | communication | 同一所有者下按分身路由 | 实现 Messenger，或注册 Router 处理器 |
 | model、prompt | 推理和系统指令 | 实现 Model、Provider |
 | tool、skill | 显式工具注册、Markdown 技能解析 | 注册 Handler，传入 fs.FS |
 | task、interaction、event | 后台调度、人工输入和事件 | 提交 Step，订阅方按序读取 Events |
 | memory | 对话历史与长期笔记 | 实现 Store，或选择内存和文件存储 |
+
+启用自适应模式时，每个新请求在读取记忆后做一次决策。暂停恢复沿用原决策，隔离技能不会额外记分。详见[自适应分身指南](adaptive.md)。
 
 ## 身份和状态
 

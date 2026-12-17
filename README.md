@@ -1,14 +1,45 @@
 # Agent Framework
 
-Agent Framework 是一个可嵌入 Go 应用的多分身运行库。它适合把需要多步协作、等待或人工确认的工作交给 AI 分身执行。应用负责定义分身的职责和权限，框架负责调用模型、传递消息、保存会话和调度任务。
+Agent Framework 是一个可嵌入 Go 应用的通用 AI 分身框架。它让分身根据当前需求选择策略，调用工具或与同伴协作，并根据应用评分或人工反馈改进下一次选择。原有的 `Chat`、`Start` 和人工审批仍可独立使用。
 
-[部署指南](docs/deployment.md) · [架构与扩展](docs/architecture.md) · [示例源码](examples/)
+[自适应分身指南](docs/adaptive.md) · [部署指南](docs/deployment.md) · [架构与扩展](docs/architecture.md) · [示例源码](examples/)
 
-## Project vision
+## 本次更新 · 认知、决策、协作、执行、评估、学习
 
-> The Agent Clone Frame is a distributed agent cloning framework that supports creating clones at the thread level, enabling the main agent to manage and schedule a large pool of sub-agents.
+这一版在已有的协作和执行模块上，新增认知、决策、评估和学习能力。通过 [`adaptive.Loop`](adaptive/loop.go) 把六个环节串起来，分身就能根据反馈调整下一次行动。已有应用可以按分身启用这一功能，未配置 `Agent.Adaptive` 时仍沿用原有流程。
 
-The current release runs in a single Go process. Distributed scheduling is a project goal.
+| 模块 | 代码入口 | 以精简通知为例 |
+| --- | --- | --- |
+| **认知** | [`mind.Estimator`](mind/state.go) | 根据对话和笔记估计用户的需求与意图。把推断当作待验证的假设，记录置信度。 |
+| **决策** | [`strategy.Choose`](strategy/strategy.go) | 需求模糊时先澄清。需求明确后，根据历史评分选择直接改写或请同伴校对。 |
+| **协作** | [`communication.Router`](communication/router.go) | 写作分身将草稿交给互相授权的校对分身，取回修改稿。 |
+| **执行** | [`Agent.Run`](agent/adaptive.go) · [`Agent.Start`](agent/runtime.go) | 在授权范围内调用工具和技能，后台任务还可以暂停并等待人工确认。 |
+| **评估** | [`adaptive.Evaluator`](adaptive/loop.go) · [`simulation.Play`](simulation/dialogue.go) | 检查文稿是否达到精简要求。也可以冻结策略，用独立样本复测。 |
+| **学习** | [`learning.Store`](learning/store.go) · [`simulation.Train`](simulation/dialogue.go) | 将评分计入相同场景下的策略均分。下一次处理类似任务时，分身会参考这些结果。 |
+
+**学习的范围**是应用预先定义的候选策略。反馈会改变选择策略的依据，基础模型权重和工具权限保持不变。当前调度器运行在单个 Go 进程内，分布式调度仍是后续目标。
+
+## 快速体验 · 从直接交稿到协作校对
+
+在项目根目录运行以下命令。需要 Go 1.23 或更高版本，默认示例无需模型密钥。
+
+```sh
+go run ./examples/adaptive-review
+```
+
+分身收到含糊的请求时先澄清。收到精简要求后，它第一次直接交稿，未通过检查。第二次它请校对分身协作。换一条新通知后，它会参考之前的反馈。
+
+```text
+1 | clarify | clarify | 历史样本 0 | 得分 1 | 你希望精简哪一段？
+2 | shorten | direct | 历史样本 0 | 得分 0 | 读书会将会在周五举行。
+3 | shorten | peer | 历史样本 0 | 得分 1 | 读书会将在周五举行。
+4 | shorten | peer | 历史样本 1 | 得分 1 | 讲座将在周六举行。
+```
+
+[校对示例](examples/adaptive-review/main.go) 使用本地模拟模型和固定的评分规则。第二轮直接交稿得了 0 分，第三轮改用尚未尝试的同伴校对，得了 1 分。第四轮换了新文稿，分身仍选择校对，使用了第三轮积累的评分。
+
+- **自己给分**　运行 `go run ./examples/feedback`。输入任务并给回答打 0 到 1 分。再次启动后，程序会读取已保存的评分。
+- **比较学习前后**　运行 `go run ./examples/self-play`。观察基线、模拟训练和复测三个阶段，只有训练阶段会更新评分。
 
 ## 可以用它做什么
 
@@ -42,10 +73,13 @@ y
 
 [示例代码](examples/human-approval/main.go) 通过 `Agent.Start` 启动后台任务。写作分身用 `exec_skill` 加载 [revise 技能](examples/human-approval/revise/SKILL.md)，在独立上下文中用 `agent_chat` 请求校对，再通过 `receipt` 等待你的决定。应用调用 `Respond` 恢复任务。示例用本地函数模拟模型，只做固定的文字替换，无需 API 密钥。
 
-## 其他运行方式
+## 所有示例
 
 | 命令 | 可以看到的行为 |
 | --- | --- |
+| `go run ./examples/adaptive-review` | 从直接交稿切换到同伴校对 |
+| `go run ./examples/feedback` | 人工反馈、跨进程保留评分，可选接入真实模型 |
+| `go run ./examples/self-play` | 对比冻结基线、模拟训练和冻结复测 |
 | `go run ./examples/hello-agent` | 最小对话，可选接入真实模型 |
 | `go run ./examples/multi-agent` | 两个显式互相授权的分身交换消息 |
 | `go run ./examples/background-task` | 汇报进度、延迟恢复、查看事件顺序 |
@@ -53,7 +87,7 @@ y
 
 ## 接入模型
 
-仅 hello-agent 示例读取下列环境变量。将地址改成可信的 Chat Completions 接口根路径。需要鉴权时，由宿主安全注入 `LLM_API_KEY`。其他示例固定使用本地函数。
+hello-agent 和 feedback 示例读取下列环境变量。将地址改成可信的 Chat Completions 接口根路径。需要鉴权时，由宿主安全注入 `LLM_API_KEY`。其他示例固定使用本地函数。
 
 ```sh
 LLM_BASE_URL=http://127.0.0.1:11434/v1 LLM_MODEL=your-model go run ./examples/hello-agent
@@ -125,3 +159,7 @@ func main() {
 - 关闭任务引擎前确保模型与工具遵守上下文取消。并发调用同一会话时，应用按需串行化输入。初始化后将分身配置视为只读。
 
 详见 [架构与扩展](docs/architecture.md)、[贡献说明](CONTRIBUTING.md) 和 [发布前检查](docs/release.md)。
+
+## Project vision
+
+Agent Framework aims to let a primary agent coordinate a distributed pool of assistants. The current Go runtime supports single-process collaboration and feedback-driven strategy selection.

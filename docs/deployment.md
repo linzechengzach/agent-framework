@@ -58,7 +58,7 @@ printf 'y\n' | ./human-approval-linux-amd64
 
 ## 4. 可选接入真实模型
 
-先用 `hello-agent` 验证连接。自带示例中只有它读取模型环境变量。未设置 `LLM_BASE_URL` 时，它会在本地回显输入。看到 `收到「你好」` 只能证明本地示例可以运行。
+先用 `hello-agent` 验证连接。交互式评分示例 `feedback` 也读取模型环境变量。未设置 `LLM_BASE_URL` 时，它会在本地回显输入。看到 `收到「你好」` 只能证明本地示例可以运行。
 
 | 变量 | 使用方式 |
 | --- | --- |
@@ -74,7 +74,17 @@ export LLM_MODEL=your-model
 go run ./examples/hello-agent
 ```
 
-用服务端请求日志确认收到一次 `POST /v1/chat/completions`，并检查终端返回的模型回复。这个步骤仅验证文本对话。分身需要调用工具时，还应在自己的应用中验证模型对 `tools` 和 `tool_calls` 的支持。其他三个示例固定使用本地函数，修改环境变量不会改变它们的行为。
+用服务端请求日志确认收到一次 `POST /v1/chat/completions`，并检查终端返回的模型回复。这个步骤仅验证文本对话。分身需要调用工具时，还应在自己的应用中验证模型对 `tools` 和 `tool_calls` 的支持。`go run ./examples/feedback` 在模型模式下每轮先请求一次 JSON 状态估计，再请求回答。其余示例固定使用本地函数。
+
+### 保存学习记录
+
+```sh
+mkdir -p bin
+go build -trimpath -o bin/feedback ./examples/feedback
+AGENT_FEEDBACK_PATH=./data/feedback.json ./bin/feedback
+```
+
+如果仅想体验离线评分，启动前执行 `unset LLM_BASE_URL LLM_MODEL LLM_API_KEY`。每个反馈文件只由一个进程管理，文件所在目录需可写。容器重启后需要保留学习结果时，挂载整个数据目录。示例使用固定本地身份，多用户应用必须从可信会话中获取身份。详情见[自适应分身指南](adaptive.md)。
 
 ## 5. 将框架部署到自己的 Go 应用
 
